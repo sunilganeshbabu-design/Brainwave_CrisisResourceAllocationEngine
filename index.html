@@ -1,0 +1,147 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+<meta charset="UTF-8">
+<meta name="viewport" content="width=device-width,initial-scale=1">
+<title>Crisis Resource Allocation Engine</title>
+<style>
+*{box-sizing:border-box}
+body{margin:0;font:15px/1.5 system-ui,sans-serif;background:#e9eef0;color:#14283a}
+header{background:#14283a;color:#fff;padding:14px 20px;border-bottom:6px solid #f26b1d}
+h1{margin:0;font-size:22px}h2{font-size:17px;margin:0 0 8px}
+main{display:grid;gap:14px;padding:14px;grid-template-columns:repeat(auto-fit,minmax(320px,1fr))}
+section{background:#fff;border:1px solid #c5d0d6;padding:14px;overflow:auto}
+.wide{grid-column:1/-1}
+input,textarea,button{font:inherit;padding:7px 10px;border:1px solid #8a9ba8;border-radius:4px}
+textarea,input[type=text]{width:100%}
+button{background:#14283a;color:#fff;cursor:pointer;margin:3px 3px 0 0}
+button.alt{background:#fff;color:#14283a}
+table{width:100%;border-collapse:collapse;min-width:640px}
+td,th{border-bottom:1px solid #dde4e8;padding:7px;text-align:left;vertical-align:top}
+svg{width:100%;background:#dfe8dc;border:1px solid #c5d0d6}
+.warn{color:#b23c00;font-weight:600}
+</style>
+</head>
+<body>
+<header><h1>Crisis Resource Allocation Engine</h1>Brainwave 2026 prototype by Sunil KG. All data is simulated.</header>
+<main>
+<section>
+<h2>New help request</h2>
+<textarea id="msg" rows="3" placeholder="40 people in Riverside need water urgently"></textarea>
+<button onclick="addRequest()">Add request</button>
+<p id="err" class="warn" role="alert"></p>
+</section>
+<section>
+<h2>Stock and teams</h2>
+<div id="stock"></div>
+<button class="alt" onclick="lowStock()">Simulate low stock</button>
+<button class="alt" onclick="restock()">Restock</button>
+</section>
+<section>
+<h2>Area map</h2>
+<svg id="map" viewBox="0 0 400 260"></svg>
+<div id="roads"></div>
+</section>
+<section class="wide"><h2>Dispatch plan, highest priority first</h2><table id="plan"></table></section>
+<section class="wide"><h2>Decision log</h2><ul id="log"></ul></section>
+</main>
+<script>
+const depot={x:200,y:130};
+const zones={Riverside:{x:60,y:60},Hillview:{x:330,y:50},Market:{x:110,y:210},Lakeside:{x:340,y:200},Station:{x:210,y:40}};
+const full={water:200,food:150,medicine:20,rescue:6};
+let stock={...full},teams=4,blocked=new Set(),requests=[],nextId=1;
+const $=id=>document.getElementById(id);
+
+function log(text){const li=document.createElement('li');li.textContent=new Date().toLocaleTimeString()+': '+text;$('log').prepend(li)}
+
+function parse(text){
+  const t=text.toLowerCase();
+  const zone=Object.keys(zones).find(z=>t.includes(z.toLowerCase()));
+  const type=/rescue|trapped|boat|stranded/.test(t)?'rescue':/medic|injur|doctor|insulin/.test(t)?'medicine':/water|drink/.test(t)?'water':/food|hungry|meal/.test(t)?'food':null;
+  const people=+((t.match(/\d+/)||[])[0]||0);
+  const severity=/dying|critical|trapped|bleeding/.test(t)?5:/urgent|child|elderly|injur/.test(t)?4:2;
+  return {zone,type,people,severity};
+}
+
+function create(data,age=0){
+  const duplicate=requests.some(r=>r.zone===data.zone&&r.type===data.type&&r.status!=='delivered');
+  const qty=(data.type==='water'||data.type==='food')?data.people:Math.ceil(data.people/10);
+  requests.push({...data,qty,id:nextId++,time:Date.now()-age*60000,status:duplicate?'duplicate':'open'});
+  log(`Request ${nextId-1} added for ${data.zone}${duplicate?' (possible duplicate)':''}`);
+}
+
+function addRequest(){
+  const data=parse($('msg').value);
+  const missing=[!data.zone&&'area ('+Object.keys(zones).join(', ')+')',!data.type&&'need (water, food, medicine or rescue)',!data.people&&'number of people'].filter(Boolean);
+  $('err').textContent=missing.length?'Add the '+missing.join(', the ')+'.':'';
+  if(missing.length)return;
+  create(data);$('msg').value='';render();
+}
+
+const score=r=>Math.round(r.severity*10+Math.min(r.people,100)/5+Math.min((Date.now()-r.time)/60000,60)/3);
+
+// Greedy allocation: the highest score gets stock and teams first
+function buildPlan(){
+  const left={...stock};let free=teams;
+  return requests.filter(r=>r.status!=='delivered').sort((a,b)=>score(b)-score(a)).map(r=>{
+    const p={r,give:0};
+    if(r.status==='dispatched')p.why='On the way';
+    else if(r.status==='duplicate')p.why='Possible duplicate. Confirm before sending';
+    else if(r.status==='held')p.why='Held by coordinator';
+    else if(blocked.has(r.zone)&&r.type!=='rescue')p.why='Road blocked. Waiting for it to open';
+    else if(!left[r.type])p.why='No '+r.type+' left';
+    else if(!free)p.why='All teams busy';
+    else{
+      p.give=Math.min(r.qty,left[r.type]);left[r.type]-=p.give;free--;
+      p.why=`Severity ${r.severity}/5, ${r.people} people`+(p.give<r.qty?`. Partial: ${r.qty-p.give} short`:'')+(blocked.has(r.zone)?'. Rescue team goes by boat':'');
+    }
+    return p;
+  });
+}
+
+function act(id,action){
+  const r=requests.find(x=>x.id===id);
+  if(action==='approve'){
+    const p=buildPlan().find(x=>x.r===r);
+    if(!p.give)return;
+    stock[r.type]-=p.give;teams--;r.sent=p.give;r.status='dispatched';
+  }
+  if(action==='hold')r.status='held';
+  if(action==='release')r.status='open';
+  if(action==='deliver'){
+    teams++;r.qty-=r.sent;
+    r.status=r.qty>0?'open':'delivered';
+  }
+  log(`Request ${id}: ${action}`);render();
+}
+
+function lowStock(){for(const k in stock)stock[k]=Math.floor(stock[k]/4);log('Stock reduced');render()}
+function restock(){
+  stock={...full};
+  log('Stock restocked');render();
+}
+function toggleRoad(z){blocked.has(z)?blocked.delete(z):blocked.add(z);log(z+(blocked.has(z)?' road blocked':' road opened'));render()}
+
+function render(){
+  $('stock').innerHTML=Object.entries(stock).map(([k,v])=>`${k}: <b>${v}</b>`).join('<br>')+`<br>Free teams: <b>${teams}</b><br>`;
+  $('map').innerHTML=Object.entries(zones).map(([n,z])=>{
+    const open=requests.filter(r=>r.zone===n&&r.status!=='delivered').length;
+    return `<line x1="${depot.x}" y1="${depot.y}" x2="${z.x}" y2="${z.y}" stroke="${blocked.has(n)?'#c0392b':'#778'}" stroke-width="4" ${blocked.has(n)?'stroke-dasharray="8 6"':''}/>
+    <circle cx="${z.x}" cy="${z.y}" r="14" fill="${open?'#f26b1d':'#5b8c5a'}"/>
+    <text x="${z.x}" y="${z.y+30}" text-anchor="middle" font-size="13">${n} (${open})</text>`;
+  }).join('')+`<rect x="185" y="118" width="30" height="24" fill="#14283a"/><text x="200" y="158" text-anchor="middle" font-size="13">Depot</text>`;
+  $('roads').innerHTML=Object.keys(zones).map(z=>`<button class="alt" onclick="toggleRoad('${z}')">${blocked.has(z)?'Open':'Block'} ${z}</button>`).join('');
+  const btn=(r,a,label)=>`<button onclick="act(${r.id},'${a}')">${label}</button>`;
+  $('plan').innerHTML='<tr><th>Score<th>Request<th>Send<th>Reason<th>Action</tr>'+buildPlan().map(({r,give,why})=>
+    `<tr><td><b>${score(r)}</b><td>#${r.id} ${r.zone}: ${r.type} for ${r.people}<td>${r.status==='dispatched'?r.sent:give}<td>${why}<td>${
+      r.status==='dispatched'?btn(r,'deliver','Mark delivered'):
+      r.status==='open'?(give?btn(r,'approve','Approve'):'')+btn(r,'hold','Hold'):
+      btn(r,'release',r.status==='duplicate'?'Not a duplicate':'Release')}</tr>`).join('');
+}
+
+[['Riverside','rescue',25,5,20],['Hillview','medicine',60,4,35],['Market','water',120,4,10],['Lakeside','food',90,2,50],['Station','water',150,2,5]]
+  .forEach(([zone,type,people,severity,age])=>create({zone,type,people,severity},age));
+render();
+</script>
+</body>
+</html>
